@@ -1,0 +1,227 @@
+# Android Phone in Browser
+#
+# GitHub Actions par Android emulator chalata hai aur use browser me
+# noVNC + Cloudflare Tunnel ke through dikhata hai — kisi bhi phone/tablet
+# par, bina koi app install kiye.
+#
+# Kaise chalaye:
+#   Actions tab -> "Android Phone in Browser" -> Run workflow ->
+#   phone/tablet model chuno -> Run workflow dabao.
+#   Kuch der me ek public https link milega (logs + run summary me).
+#   Link kholo -> Connect -> VNC password daalo -> phone screen dikhega.
+#   Play Store kholo aur apne Google account se sign in karo.
+#
+# Pehle se zaroori:
+#   Repo Settings -> Secrets and variables -> Actions me
+#   VNC_PASSWORD naam ka secret banao (6-8 characters, sirf letters+digits).
+#   Yehi password browser me phone kholte waqt maanga jayega.
+#
+# Sachchai (honest notes):
+#   - GitHub ke runners par KVM (hardware acceleration) nahi milta, isliye
+#     emulator software mode me chalta hai: boot me 5-15 minute lag sakte
+#     hain aur phone thoda slow/laggy chalega. Real phone jaisa smooth
+#     nahi hoga.
+#   - Linux runner 1x minutes leta hai: 6 ghante ka run = 360 free minutes
+#     (mahine ke 2,000 free minutes me se).
+#   - Run khatam hote hi machine delete ho jati hai: installed apps,
+#     Play Store sign-in aur saara data khatam. Har run par naya link milta hai.
+#   - Play Store ke liye apna Google account khud sign in karna hoga.
+#     Emulator "uncertified device" keh sakta hai — zyada tar apps phir bhi
+#     install ho jati hain.
+
+name: Android Phone in Browser
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: 'Phone / tablet model (browser me usi ka look dikhega)'
+        type: choice
+        required: true
+        default: pixel_8_pro
+        options:
+          - pixel_8
+          - pixel_8_pro
+          - pixel_9
+          - pixel_9_pro
+          - pixel_9_pro_xl
+          - pixel_9_pro_fold
+          - pixel_tablet
+      android_api:
+        description: 'Android version (35 = Android 15)'
+        type: choice
+        required: true
+        default: '35'
+        options:
+          - '35'
+          - '34'
+      hours:
+        description: 'Kitne ghante chalana hai (max 6)'
+        type: choice
+        required: true
+        default: '6'
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '6'
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      ANDROID_HOME: ${{ github.workspace }}/Android
+      DEVICE: ${{ inputs.device }}
+      API: ${{ inputs.android_api }}
+      HOURS: ${{ inputs.hours }}
+
+    steps:
+      - name: Check VNC_PASSWORD secret
+        run: |
+          PASS='${{ secrets.VNC_PASSWORD }}'
+          if [ -z "$PASS" ]; then
+            echo "::error::VNC_PASSWORD secret set nahi hai. Repo Settings -> Secrets and variables -> Actions me VNC_PASSWORD banao (6-8 characters, letters+digits)."
+            exit 1
+          fi
+          if ! echo "$PASS" | grep -Eq '^[A-Za-z0-9]{6,8}$'; then
+            echo "::error::VNC_PASSWORD 6-8 characters ka hona chahiye, sirf letters aur digits."
+            exit 1
+          fi
+          echo "VNC password OK."
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            openjdk-17-jdk xvfb x11vnc python3-websockify novnc \
+            unzip curl wget
+
+      - name: Install cloudflared
+        run: |
+          curl -fsSL -o /tmp/cloudflared.deb \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i /tmp/cloudflared.deb || sudo apt-get install -f -y -qq
+
+      - name: Install Android SDK + emulator
+        run: |
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          cd /tmp
+          curl -sL -o cmdtools.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip
+          unzip -q -o cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          rm -f cmdtools.zip
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          touch ~/.android/repositories.cfg 2>/dev/null || mkdir -p ~/.android && touch ~/.android/repositories.cfg
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platform-tools" "emulator" "system-images;android-${API};google_apis_playstore;x86_64"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+
+      - name: Create virtual device
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "no" | avdmanager create avd -n android \
+            -k "system-images;android-${API};google_apis_playstore;x86_64" \
+            -d "$DEVICE" --force
+          AVD_DIR="$HOME/.android/avd/android.avd"
+          sed -i 's/^hw.ramSize=.*/hw.ramSize=3072/' "$AVD_DIR/config.ini"
+          grep -q '^disk.dataPartition.size=' "$AVD_DIR/config.ini" \
+            || echo 'disk.dataPartition.size=4096M' >> "$AVD_DIR/config.ini"
+          echo "--- AVD config ---"
+          grep -E '^(hw.device.name|hw.device.manufacturer|skin.name|hw.ramSize|image.sysdir.1)' "$AVD_DIR/config.ini" || true
+
+      - name: Start display + emulator
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          Xvfb :99 -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
+          sleep 2
+          DISPLAY=:99 emulator -avd android -no-audio -no-boot-anim \
+            -gpu swiftshader_indirect -memory 3072 -no-snapshot \
+            -timezone Asia/Kolkata >/tmp/emulator.log 2>&1 &
+          echo "Emulator start ho gaya — boot ka wait (5-15 min lag sakte hain, KVM nahi hai)..."
+
+      - name: Wait for boot
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb wait-for-device
+          BOOTED=""
+          for i in $(seq 1 120); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              BOOTED=1
+              break
+            fi
+            sleep 10
+          done
+          if [ -z "$BOOTED" ]; then
+            echo "::error::Emulator 20 minute me boot nahi hua. Log check karo."
+            tail -50 /tmp/emulator.log || true
+            exit 1
+          fi
+          echo "Boot ho gaya!"
+          # Lock screen kholo + animations band karo (slow emulator ke liye)
+          adb shell input keyevent 82 || true
+          adb shell settings put global window_animation_scale 0 || true
+          adb shell settings put global transition_animation_scale 0 || true
+          adb shell settings put global animator_duration_scale 0 || true
+          adb shell getprop ro.build.version.release
+          adb shell getprop ro.product.model
+
+      - name: Start VNC + noVNC
+        run: |
+          mkdir -p ~/.vnc
+          printf '%s' '${{ secrets.VNC_PASSWORD }}' | x11vnc -storepasswd - ~/.vnc/passwd
+          x11vnc -display :99 -forever -shared -rfbauth ~/.vnc/passwd \
+            -rfbport 5900 -quiet -noxdamage >/tmp/x11vnc.log 2>&1 &
+          sleep 2
+          websockify --web /usr/share/novnc 6080 localhost:5900 >/tmp/websockify.log 2>&1 &
+          sleep 3
+          # Self-test: VNC port sun raha hai + noVNC page mil raha hai
+          python3 -c "import socket; s=socket.create_connection(('127.0.0.1',5900),timeout=5); print('VNC banner:', s.recv(12)); s.close()"
+          curl -s -o /dev/null -w "noVNC page: %{http_code}\n" http://localhost:6080/
+          adb devices
+
+      - name: Start Cloudflare Tunnel + print link
+        run: |
+          cloudflared tunnel --url http://localhost:6080 >/tmp/cloudflared.log 2>&1 &
+          URL=""
+          for i in $(seq 1 60); do
+            URL=$(grep -oE "https://[a-zA-Z0-9.-]+\.trycloudflare\.com" /tmp/cloudflared.log | head -1)
+            [ -n "$URL" ] && break
+            sleep 2
+          done
+          if [ -z "$URL" ]; then
+            echo "::error::Tunnel link nahi mila."
+            tail -30 /tmp/cloudflared.log || true
+            exit 1
+          fi
+          echo "PHONE_URL=$URL" >> "$GITHUB_ENV"
+          {
+            echo "## 📱 Android Phone — $DEVICE (Android $API)"
+            echo ""
+            echo "**Link: $URL**"
+            echo ""
+            echo "1. Link kholo -> **Connect** dabao."
+            echo "2. VNC password daalo (VNC_PASSWORD secret wala)."
+            echo "3. Play Store kholo aur apne Google account se sign in karo."
+            echo ""
+            echo "Run khatam hote hi sab kuch delete ho jayega — apps aur sign-in dobara karne honge."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo ""
+          echo "=============================================="
+          echo "  PHONE LINK: $URL"
+          echo "=============================================="
+          echo ""
+
+      - name: Keep alive
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          END=$((SECONDS + HOURS*3600))
+          echo "Phone $HOURS ghante tak chalega. Band karne ke liye run cancel kar do."
+          while [ $SECONDS -lt $END ]; do
+            sleep 600
+            adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || echo "(emulator check fail)"
+          done
+          echo "Time khatam — run band ho raha hai."
