@@ -160,8 +160,13 @@ jobs:
           DISPLAY=:99 emulator -avd android -no-audio -no-boot-anim \
             -gpu swiftshader_indirect -memory 2048 -no-snapshot \
             -timezone Asia/Kolkata >/tmp/emulator.log 2>&1 &
-          sleep 10
-          if ! pgrep -f "emulator -avd android" >/dev/null; then
+          sleep 15
+          # NOTE: launch ke baad emulator ka process qemu-system-x86_64 ban
+          # jata hai — uski command line me "emulator -avd android" nahi
+          # rehta. Isiliye qemu process ko check karo. Run #5 me emulator
+          # boot ho gaya tha, par purana pattern use match nahi kar paya aur
+          # healthy emulator ko hi maar diya gaya.
+          if ! pgrep -f "qemu-system-x86_64" >/dev/null; then
             echo "::error::Emulator process start hote hi mar gaya. Log:"
             tail -200 /tmp/emulator.log || true
             echo "--- dmesg (OOM check) ---"
