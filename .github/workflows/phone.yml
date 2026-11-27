@@ -95,7 +95,7 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
             openjdk-17-jdk xvfb x11vnc python3-websockify novnc \
-            unzip curl wget
+            unzip curl wget libpulse0
 
       - name: Install cloudflared
         run: |
