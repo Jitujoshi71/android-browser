@@ -133,30 +133,45 @@ jobs:
           echo "--- AVD config ---"
           grep -E '^(hw.device.name|hw.device.manufacturer|skin.name|hw.ramSize|image.sysdir.1)' "$AVD_DIR/config.ini" || true
 
-      - name: Start display + emulator
+      - name: Start phone + keep alive
         run: |
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          # Sab kuch isi aakhri step me start hota hai, jo HOURS ghante tak
+          # chalta hai. GitHub runner step khatam hote hi us step ke
+          # background process maar deta hai - isiliye pehle wale run me
+          # emulator "Start display + emulator" step me start hokar mar
+          # gaya aur "Wait for boot" hamesha ke liye atak gaya (adb ko
+          # device hi nahi mila). Ab Xvfb, emulator, VNC, tunnel - sab
+          # isi step me zinda rahenge jab tak ye step chal raha hai.
           Xvfb :99 -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
           sleep 2
           DISPLAY=:99 emulator -avd android -no-audio -no-boot-anim \
             -gpu swiftshader_indirect -memory 3072 -no-snapshot \
             -timezone Asia/Kolkata >/tmp/emulator.log 2>&1 &
+          sleep 10
+          if ! pgrep -f "emulator -avd android" >/dev/null; then
+            echo "::error::Emulator process start hote hi mar gaya. Log:"
+            tail -50 /tmp/emulator.log || true
+            exit 1
+          fi
           echo "Emulator start ho gaya — boot ka wait (5-15 min lag sakte hain, KVM nahi hai)..."
-
-      - name: Wait for boot
-        run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb wait-for-device
+          if ! timeout 600 adb wait-for-device; then
+            echo "::error::10 minute me koi emulator device nahi mila. Log:"
+            tail -50 /tmp/emulator.log || true
+            exit 1
+          fi
           BOOTED=""
-          for i in $(seq 1 120); do
+          for i in $(seq 1 180); do
             if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
               BOOTED=1
               break
             fi
+            if [ $((i % 12)) -eq 0 ]; then echo "Boot ka wait... $((i * 10))s ho gaye"; fi
             sleep 10
           done
           if [ -z "$BOOTED" ]; then
-            echo "::error::Emulator 20 minute me boot nahi hua. Log check karo."
+            echo "::error::Emulator 30 minute me boot nahi hua. Log check karo."
             tail -50 /tmp/emulator.log || true
             exit 1
           fi
@@ -168,9 +183,6 @@ jobs:
           adb shell settings put global animator_duration_scale 0 || true
           adb shell getprop ro.build.version.release
           adb shell getprop ro.product.model
-
-      - name: Start VNC + noVNC
-        run: |
           mkdir -p ~/.vnc
           printf '%s' '${{ secrets.VNC_PASSWORD }}' | x11vnc -storepasswd - ~/.vnc/passwd
           x11vnc -display :99 -forever -shared -rfbauth ~/.vnc/passwd \
@@ -182,9 +194,6 @@ jobs:
           python3 -c "import socket; s=socket.create_connection(('127.0.0.1',5900),timeout=5); print('VNC banner:', s.recv(12)); s.close()"
           curl -s -o /dev/null -w "noVNC page: %{http_code}\n" http://localhost:6080/
           adb devices
-
-      - name: Start Cloudflare Tunnel + print link
-        run: |
           cloudflared tunnel --url http://localhost:6080 >/tmp/cloudflared.log 2>&1 &
           URL=""
           for i in $(seq 1 60); do
@@ -214,9 +223,6 @@ jobs:
           echo "  PHONE LINK: $URL"
           echo "=============================================="
           echo ""
-
-      - name: Keep alive
-        run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           END=$((SECONDS + HOURS*3600))
           echo "Phone $HOURS ghante tak chalega. Band karne ke liye run cancel kar do."
