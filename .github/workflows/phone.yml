@@ -130,7 +130,7 @@ jobs:
             -k "system-images;android-${API};google_apis_playstore;x86_64" \
             -d "$DEVICE" --force
           AVD_DIR="$HOME/.android/avd/android.avd"
-          sed -i 's/^hw.ramSize=.*/hw.ramSize=2048/' "$AVD_DIR/config.ini"
+          sed -i 's/^hw.ramSize=.*/hw.ramSize=5120/' "$AVD_DIR/config.ini"
           grep -q '^disk.dataPartition.size=' "$AVD_DIR/config.ini" \
             || echo 'disk.dataPartition.size=4096M' >> "$AVD_DIR/config.ini"
           echo "--- AVD config ---"
@@ -163,7 +163,7 @@ jobs:
           # connect hona hota hai (run #4 me "Unable to connect to adb daemon" aaya tha).
           adb start-server || echo "::warning::adb server start nahi hua"
           DISPLAY=:99 emulator -avd android -no-audio -no-boot-anim \
-            -gpu swiftshader_indirect -memory 2048 -no-snapshot \
+            -gpu swiftshader_indirect -memory 5120 -no-snapshot \
             -timezone Asia/Kolkata >/tmp/emulator.log 2>&1 &
           sleep 15
           # NOTE: launch ke baad emulator ka process qemu-system-x86_64 ban
